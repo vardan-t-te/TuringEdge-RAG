@@ -125,27 +125,182 @@ def chunk_text(text: str, chunk_size: int = 800, overlap: int = 120) -> List[str
 
 
 def _best_matching_product(query: str) -> str:
-    """Return the best matching product name based on exact match or TF-IDF cosine similarity."""
+    """
+    Return the product that is most relevant to the query.
+
+    Matching strategy:
+    1. Exact product-name matching after normalization
+    2. Semantic keyword matching using product aliases/use cases
+    3. TF-IDF fallback
+    """
+
     if not query:
         return ""
 
     normalized_query = re.sub(r"\s+", " ", query).strip().lower()
+    compact_query = re.sub(r"[^a-z0-9]", "", normalized_query)
+
+    def compact_text(value: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", value.lower())
+
+    # =========================================================
+    # 1. Exact product-name matching after normalization
+    # =========================================================
+
     for product in PRODUCT_NAMES:
         product_name = product.lower()
-        if normalized_query in product_name or product_name in normalized_query:
+        compact_product = compact_text(product)
+        if (
+            normalized_query in product_name
+            or product_name in normalized_query
+            or compact_query == compact_product
+            or compact_query in compact_product
+            or compact_product in compact_query
+        ):
             return product
 
-    vectorizer = TfidfVectorizer(stop_words="english")
-    matrix = vectorizer.fit_transform(PRODUCT_NAMES)
-    query_vec = vectorizer.transform([normalized_query])
-    similarities = cosine_similarity(query_vec, matrix).flatten()
-    best_idx = int(similarities.argmax()) if len(similarities) else -1
-    if best_idx == -1:
-        return ""
-    if float(similarities[best_idx]) <= 0:
-        return ""
-    return PRODUCT_NAMES[best_idx]
+    # =========================================================
+    # 2. Product aliases / semantic business keywords
+    # =========================================================
 
+    product_keywords = {
+        "DrMate": [
+            "doctor",
+            "doctors",
+            "clinic",
+            "clinics",
+            "hospital",
+            "hospitals",
+            "healthcare",
+            "medical",
+            "patient",
+            "patients",
+            "appointment",
+            "appointments",
+            "opd",
+            "clinical",
+            "clinical documentation",
+            "medical documentation",
+            "soap notes",
+            "prescription",
+            "doctor paperwork",
+            "clinic paperwork",
+            "hospital management",
+            "dr mate",
+            "drmate",
+        ],
+        "AI Recruiter": [
+            "ai recruiter",
+            "voice first",
+            "voice-first",
+            "interview",
+            "interviews",
+            "hiring",
+            "recruitment",
+            "talent",
+            "candidate",
+            "screening",
+        ],
+        "InstaScope": [
+            "instascope",
+            "social",
+            "creator",
+            "analytics",
+            "content",
+            "performance",
+        ],
+        "Outreach Agent": [
+            "outreach",
+            "sales",
+            "lead",
+            "prospect",
+            "b2b",
+            "engagement",
+        ],
+        "Collections OS": [
+            "collections",
+            "debt",
+            "recovery",
+            "collections os",
+            "credit",
+        ],
+        "Bandify IELTS": [
+            "bandify",
+            "ielts",
+            "english",
+            "speaking",
+            "writing",
+            "test prep",
+        ],
+        "2Bigha": [
+            "2bigha",
+            "property",
+            "real estate",
+            "land",
+            "property discovery",
+        ],
+        "MediMentor": [
+            "medimentor",
+            "medical education",
+            "neet",
+            "medical exam",
+            "mentor",
+        ],
+    }
+
+    keyword_scores = {}
+
+    for product in PRODUCT_NAMES:
+        keywords = product_keywords.get(product, [])
+        score = 0
+
+        for keyword in keywords:
+            if keyword.lower() in normalized_query:
+                score += 1
+
+        if score > 0:
+            keyword_scores[product] = score
+
+    if keyword_scores:
+        return max(keyword_scores, key=keyword_scores.get)
+
+
+    # =========================================================
+    # 3. TF-IDF fallback
+    # =========================================================
+
+    vectorizer = TfidfVectorizer(
+        stop_words="english"
+    )
+
+    matrix = vectorizer.fit_transform(
+        PRODUCT_NAMES
+    )
+
+    query_vec = vectorizer.transform(
+        [normalized_query]
+    )
+
+    similarities = cosine_similarity(
+        query_vec,
+        matrix
+    ).flatten()
+
+    if len(similarities) == 0:
+        return ""
+
+    best_idx = int(
+        similarities.argmax()
+    )
+
+    best_score = float(
+        similarities[best_idx]
+    )
+
+    if best_score <= 0:
+        return ""
+
+    return PRODUCT_NAMES[best_idx]
 
 def _extract_product_section(text: str, product: str) -> str:
     """Extract only the requested product's own description, not neighboring product or category text."""
@@ -183,32 +338,150 @@ def _extract_product_section(text: str, product: str) -> str:
 
     return section.strip()
 
-def extract_product_context(
-    text: str,
-    query: str
-) -> List[str]:
-    """
-    Find the product most relevant to the query
-    and return only its relevant context.
-    """
-
-    if not text or not query:
-        return []
-
-    product_name = _best_matching_product(query)
-
-    if not product_name:
-        return []
-
-    section = _extract_product_section(
-        text,
-        product_name
+def _is_product_catalog_query(query: str) -> bool:
+    text = query.lower().strip()
+    triggers = [
+        "product list",
+        "products list",
+        "all products",
+        "list all products",
+        "list products",
+        "what products",
+        "which products",
+        "products does turingedge",
+        "turingedge products",
+        "company products",
+        "our products",
+        "your products",
+        "tell me about products",
+        "show products",
+        "show me products",
+        "products available",
+        "available products",
+        "product portfolio",
+        "products portfolio",
+        "what are your products",
+        "what are the products",
+        "products do you have",
+        "products are there",
+    ]
+    return any(token in text for token in triggers) or (
+        ("product" in text or "products" in text) and any(word in text for word in ["list", "show", "what", "which", "tell", "about", "available", "portfolio", "do you have", "are there"])
     )
 
-    if not section:
+
+def extract_product_context(
+    query,
+    products_catalog,
+    embeddings,
+    top_k=3,
+    min_score=0.20
+):
+    """
+    Semantically retrieve relevant product contexts.
+
+    Returns a list of text contexts.
+    """
+
+    if not query or not query.strip():
         return []
 
-    return [section]
+    if not products_catalog:
+        return []
+
+    product_names = list(products_catalog.keys())
+
+    product_texts = []
+
+    for product_name in product_names:
+
+        product = products_catalog[product_name]
+
+        if isinstance(product, dict):
+
+            parts = [product_name]
+
+            for key, value in product.items():
+
+                parts.append(str(key))
+
+                if isinstance(value, list):
+                    parts.extend(
+                        str(item)
+                        for item in value
+                    )
+                else:
+                    parts.append(str(value))
+
+            text = " ".join(parts)
+
+        else:
+
+            text = (
+                f"{product_name} {str(product)}"
+            )
+
+        product_texts.append(text)
+
+    query_vector = embeddings.encode(
+        query,
+        normalize_embeddings=True
+    )
+
+    product_vectors = embeddings.encode(
+        product_texts,
+        normalize_embeddings=True
+    )
+
+    scores = product_vectors @ query_vector
+
+    ranked_indices = scores.argsort()[::-1]
+ 
+    selected = []
+
+    for index in ranked_indices:
+
+        score = float(scores[index])
+
+        if score < min_score:
+            continue
+
+        product_name = product_names[index]
+
+        product = products_catalog[product_name]
+
+        if isinstance(product, dict):
+
+            context = (
+                f"Product: {product_name}\n"
+                f"{product}"
+            )
+
+        else:
+
+            context = (
+                f"Product: {product_name}\n"
+                f"{product}"
+            )
+
+        selected.append(context)
+
+        if len(selected) >= top_k:
+            break
+
+    if not selected and len(ranked_indices) > 0:
+
+        best_index = ranked_indices[0]
+
+        product_name = product_names[best_index]
+
+        product = products_catalog[product_name]
+
+        selected.append(
+            f"Product: {product_name}\n{product}"
+        )
+
+    return selected
 
 def extract_product_context(text: str, query: str) -> List[str]:
     """
@@ -314,6 +587,18 @@ def run_search_chat(url: str = DEFAULT_URL) -> None:
             break
         if not query:
             continue
+
+        if _is_product_catalog_query(query):
+            sections = []
+            for product in PRODUCT_NAMES:
+                section = _extract_product_section(text, product)
+                if section:
+                    sections.append(f"{product}: {section}")
+            if sections:
+                print("\nAnswer:\n")
+                print("\n\n".join(sections))
+                print("\n")
+                continue
 
         matches = retriever(query)
         context = [item["text"] for item in matches]

@@ -2,7 +2,7 @@ import os
 from groq import Groq
 
 client = Groq(
-    api_key=os.environ.get("GROQ_API_KEY")
+    api_key=os.environ.get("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")
 )
 
 response = client.chat.completions.create(
@@ -10,7 +10,7 @@ response = client.chat.completions.create(
     messages=[
         {
             "role": "user",
-            "content": "Explain what RAG is in simple terms."
+            "content": "Explain what Python is in simple terms."
         }
     ]
 )

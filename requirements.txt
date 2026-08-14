@@ -3,3 +3,7 @@ sentence-transformers
 scikit-learn
 numpy
 python-dotenv
+groq
+faster-whisper
+pyttsx3
+PyAudio
