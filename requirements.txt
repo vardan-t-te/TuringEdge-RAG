@@ -5,5 +5,5 @@ numpy
 python-dotenv
 groq
 faster-whisper
-pyttsx3
 PyAudio
+sarvamai==0.1.31a4

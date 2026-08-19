@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +14,7 @@ ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env", override=True)
 
 VECTOR_STORE_DIR = ROOT / "vector_store"
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 
 
 def load_vectors():
@@ -94,6 +95,10 @@ def _keyword_boost(query: str, doc: dict) -> float:
         if "ai recruiter" in text or "voice-first" in text:
             boost += 2.2
 
+    if any(token in q for token in ["medimentor", "medi mentor", "medical mentor", "neet", "exam prep", "medical education", "coaching"]):
+        if "medimentor" in text or "medical education" in text or "neet pg" in text:
+            boost += 3.0
+
     if any(token in q for token in ["rag", "knowledge", "documents", "enterprise", "copilot"]):
         if "enterprise rag" in text or "knowledge retrieval" in text:
             boost += 2.0
@@ -107,6 +112,31 @@ def _keyword_boost(query: str, doc: dict) -> float:
             boost += 2.0
 
     return boost
+
+
+def _canonical_product_match(query: str):
+    """Return the canonical product title when the user names a specific product."""
+    text = (query or "").lower().strip()
+    if not text:
+        return None
+
+    product_aliases = {
+        "drmate": ["drmate", "dr mate"],
+        "ai recruiter": ["ai recruiter", "ai-recruiter", "ai recruiter"],
+        "instascope": ["instascope", "insta scope", "insta-scope"],
+        "outreach agent": ["outreach agent", "outreach-agent", "outreach"],
+        "collections os": ["collections os", "collections-os", "collections"],
+        "bandify ielts": ["bandify ielts", "bandify-ielts", "bandify", "ielts"],
+        "2bigha": ["2bigha", "2 bigha", "two bigha"],
+        "medimentor": ["medimentor", "medi mentor", "medi-mentor", "medical mentor"],
+    }
+
+    normalized = text.replace("-", " ").replace("_", " ")
+    for canonical, aliases in product_aliases.items():
+        for alias in aliases:
+            if normalized == alias or alias in normalized:
+                return canonical
+    return None
 
 
 def search(query: str, top_k: int = 4):
@@ -193,23 +223,54 @@ def ask_groq(query: str, results: list):
         return None
 
 
+def _local_answer_summary(query: str, results: list) -> str:
+    """Build a concise AI-style summary when the API is unavailable."""
+    if not results:
+        return "I could not find relevant information for your question."
+
+    best = results[0]
+    title = best.get("title") or "TuringEdge"
+    text = best.get("text") or ""
+    short_text = re.sub(r"\s+", " ", text).strip()
+
+    if len(short_text) > 350:
+        short_text = short_text[:347].rstrip() + "..."
+
+    return (
+        f"{title}: {short_text}"
+    )
+
+
 def answer_question(query: str):
     results = search(query, top_k=4)
     if not results:
         return "I could not find relevant information for your question."
 
     q = (query or "").strip().lower()
+    product_match = _canonical_product_match(q)
 
     if _is_product_catalog_query(q):
         names = [item["title"] for item in results if item["category"] == "products"]
         if len(names) >= 1:
             return "TuringEdge products:\n- " + "\n- ".join(names)
 
+    if product_match:
+        exact_results = [item for item in results if item["title"].lower() == product_match or product_match in item["title"].lower()]
+        if exact_results:
+            exact_best = exact_results[0]
+            groq_answer = ask_groq(query, results)
+            if groq_answer and "I could not find relevant information" not in groq_answer.lower():
+                return groq_answer
+            return _local_answer_summary(query, [exact_best])
+
     product_results = [item for item in results if item["category"] == "products"]
-    if product_results and not any(p.lower() in q for p in ["drmate", "ai recruiter", "instascope", "outreach agent", "collections os", "bandify", "2bigha", "medimentor"]):
+    if product_results and not any(p.lower() in q for p in ["drmate", "ai recruiter", "instascope", "outreach agent", "collections os", "bandify", "2bigha", "medimentor", "medi mentor"]):
         if any(word in q for word in ["product", "products", "portfolio", "catalog", "what do you have", "what do you offer"]):
             names = [item["title"] for item in results if item["category"] == "products"]
             if len(names) >= 1:
+                groq_answer = ask_groq(query, results)
+                if groq_answer and "I could not find relevant information" not in groq_answer.lower():
+                    return groq_answer
                 return "TuringEdge products:\n- " + "\n- ".join(names)
 
     best = results[0]
@@ -219,7 +280,8 @@ def answer_question(query: str):
     exact_match = (
         q in best_text_full
         or best_text in q
-        or (q in ["drmate", "dr mate", "ai recruiter", "turingedge"])
+        or product_match is not None
+        or (q in ["drmate", "dr mate", "ai recruiter", "turingedge", "medimentor", "medi mentor", "medical mentor"])
     )
 
     groq_answer = ask_groq(query, results)
@@ -227,6 +289,6 @@ def answer_question(query: str):
         return groq_answer
 
     if exact_match:
-        return best["text"]
+        return _local_answer_summary(query, [best])
 
-    return best["text"]
+    return _local_answer_summary(query, [best])

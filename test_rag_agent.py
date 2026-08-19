@@ -1,5 +1,6 @@
 import unittest
 
+from app.voice_agent import VoiceAgent
 from rag_agent import build_retriever, extract_product_context, fetch_web_text, generate_answer
 
 
@@ -46,6 +47,44 @@ class RagAgentTests(unittest.TestCase):
         text = fetch_web_text("https://www.turingedge.ai/")
         self.assertIn("TuringEdge", text)
         self.assertIn("products", text.lower())
+
+    def test_voice_agent_builds_outbound_product_intro(self):
+        script = VoiceAgent.build_product_call_intro([
+            "DrMate",
+            "AI Recruiter",
+            "InstaScope",
+        ])
+        self.assertIn("TuringEdge", script)
+        self.assertIn("DrMate", script)
+        self.assertIn("AI Recruiter", script)
+        self.assertIn("products", script.lower())
+
+    def test_voice_agent_builds_phone_call_followup(self):
+        reply = VoiceAgent.build_phone_call_followup("I want to automate clinic paperwork")
+        self.assertIn("I heard you say", reply)
+        self.assertIn("clinic paperwork", reply.lower())
+        self.assertIn("TuringEdge", reply)
+        self.assertIn("Would you like to hear more", reply)
+
+    def test_answer_question_prefers_exact_medimentor_match(self):
+        answer = __import__('rag').answer_question("MediMentor")
+        self.assertIn("MediMentor", answer)
+        self.assertNotIn("DrMate", answer)
+
+    def test_answer_question_prefers_groq_ai_answer_over_rag_text(self):
+        import rag
+        with unittest.mock.patch("rag.ask_groq", return_value="This is the AI answer for MediMentor."):
+            answer = rag.answer_question("MediMentor")
+        self.assertIn("AI answer", answer)
+        self.assertNotIn("medical education product built", answer.lower())
+
+    def test_answer_question_returns_local_ai_summary_when_groq_unavailable(self):
+        import rag
+        with unittest.mock.patch("rag.ask_groq", return_value=None):
+            answer = rag.answer_question("MediMentor")
+        self.assertIn("MediMentor", answer)
+        self.assertIn("medical education", answer.lower())
+        self.assertNotIn("It is relevant for students, institutions, and learners seeking constant support during medical exam preparation.", answer)
 
 
 if __name__ == "__main__":
