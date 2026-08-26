@@ -22,15 +22,15 @@ This project implements a local, semantic-search retrieval system for TuringEdge
 From the project folder:
 
 ```powershell
-.venv\Scripts\Activate.ps1
+.venv-live\Scripts\Activate.ps1
 pip install -r requirements.txt
-streamlit run app.py
+python -m streamlit run app_voice.py
 ```
 
 Alternative entry point:
 
 ```powershell
-streamlit run app/main.py
+python -m streamlit run app.py
 ```
 
 ## Example queries

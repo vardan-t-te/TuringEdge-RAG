@@ -7,3 +7,5 @@ groq
 faster-whisper
 PyAudio
 sarvamai==0.1.31a4
+streamlit-webrtc==0.63.11
+tornado>=6.4

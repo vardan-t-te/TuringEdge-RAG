@@ -11,12 +11,21 @@ from dotenv import load_dotenv
 from rag import answer_question
 from app.voice_agent import VoiceAgent
 
+try:
+    from streamlit_webrtc import WebRtcMode, webrtc_streamer
+    from app.continuous_audio import ContinuousAudioProcessor
+    CONTINUOUS_AUDIO_AVAILABLE = True
+except ImportError:
+    CONTINUOUS_AUDIO_AVAILABLE = False
+
 ROOT = Path(__file__).resolve().parent
 MEMORY_FILE = ROOT / "memory" / "chat_memory.json"
 MEMORY_FILE.parent.mkdir(exist_ok=True)
 
 load_dotenv(ROOT / ".env", override=True)
 
+# Localhost does not need a public STUN lookup. Host candidates avoid ICE delays.
+RTC_CONFIGURATION = {"iceServers": []}
 
 # Initialize voice agent
 @st.cache_resource
@@ -68,7 +77,7 @@ def is_call_end_phrase(text):
         "goodbye",
         "good bye",
         "bye",
-    )
+        )
     return any(
         normalized == phrase or normalized.endswith(f" {phrase}")
         for phrase in end_phrases
@@ -79,6 +88,8 @@ def reset_call_state():
     st.session_state.call_active = False
     st.session_state.call_turn = 0
     st.session_state.call_history = []
+    st.session_state.call_started_at = None
+    st.session_state.recording_initialized = False
 
 
 def speak_call_turn(voice_agent, user_text):
@@ -95,6 +106,47 @@ def speak_call_turn(voice_agent, user_text):
     return reply, audio
 
 
+def process_call_utterance(voice_agent, audio_bytes, webrtc_ctx=None):
+    """Transcribe, answer, speak, and persist one automatically detected utterance."""
+    transcribed_text = voice_agent.speech_to_text(audio_bytes)
+    if not transcribed_text:
+        # Re-enable recording and continue listening
+        if webrtc_ctx and webrtc_ctx.audio_processor:
+            webrtc_ctx.audio_processor.enable_recording()
+        return
+
+    st.session_state.call_turn += 1
+    reply, audio_response = speak_call_turn(voice_agent, transcribed_text)
+    st.session_state.call_history.extend([
+        {"speaker": "Caller", "text": transcribed_text},
+        {"speaker": "Agent", "text": reply},
+    ])
+    st.session_state.history.insert(0, {
+        "query": transcribed_text,
+        "answer": reply,
+        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "mode": "voice",
+    })
+    save_memory(st.session_state.history)
+
+    # Disable recording while AI is speaking
+    if webrtc_ctx and webrtc_ctx.audio_processor:
+        webrtc_ctx.audio_processor.disable_recording()
+
+    if audio_response:
+        play_audio_auto(audio_response)
+        st.audio(audio_response, format="audio/wav")
+    else:
+        st.warning("Sarvam could not generate a voice response.")
+
+    # Re-enable recording automatically after AI finishes speaking
+    if webrtc_ctx and webrtc_ctx.audio_processor:
+        webrtc_ctx.audio_processor.enable_recording()
+
+    if is_call_end_phrase(transcribed_text):
+        st.session_state.call_active = False
+
+
 if "history" not in st.session_state:
     st.session_state.history = load_memory()
 
@@ -107,9 +159,13 @@ if "call_turn" not in st.session_state:
     st.session_state.call_turn = 0
 if "call_history" not in st.session_state:
     st.session_state.call_history = []
+if "call_started_at" not in st.session_state:
+    st.session_state.call_started_at = None
+if "recording_initialized" not in st.session_state:
+    st.session_state.recording_initialized = False
 
 st.set_page_config(page_title="TuringEdge RAG", page_icon="🔎", layout="wide")
-st.title("🎤 TuringEdge Voice & Search Agent")
+st.title("TuringEdge Voice & Search Agent")
 st.write("Search the TuringEdge product and service catalog using voice or text with semantic retrieval and AI answer generation.")
 
 # Sidebar: Voice Settings
@@ -177,15 +233,58 @@ with tab1:
                         st.warning("Could not generate audio.")
 
 with tab2:
-    st.subheader("Continuous AI Conversation")
+    st.subheader("Call Center Console")
     
     if not st.session_state.voice_enabled:
         st.info("Enable voice input in the sidebar settings to use voice search.")
     else:
         voice_agent = get_voice_agent()
 
-        st.markdown("### 📞 TuringEdge AI Outbound Call")
-        st.caption("Start the call, speak after each AI reply, and end by saying goodbye or okay thank you.")
+        st.markdown(
+            """
+            <style>
+            .call-header {
+                background: #102a43;
+                color: #f5f7fa;
+                padding: 1.1rem 1.25rem;
+                border-radius: 8px;
+                margin: 0.4rem 0 1rem;
+            }
+            .call-header h3 { margin: 0 0 0.25rem; color: #ffffff; }
+            .call-header p { margin: 0; color: #c9d8e6; }
+            .call-log {
+                border-left: 3px solid #2f80ed;
+                padding-left: 1rem;
+                margin: 0.75rem 0 1rem;
+            }
+            .call-log-user { color: #334e68; margin: 0.55rem 0; }
+            .call-log-agent { color: #102a43; margin: 0.55rem 0; }
+            </style>
+            <div class="call-header">
+                <h3>☎ TuringEdge Contact Center</h3>
+                <p>AI Product Specialist · Voice queue · Sarvam speech</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        call_status = "CONNECTED" if st.session_state.call_active else "READY"
+        status_color = "#16825d" if st.session_state.call_active else "#627d98"
+        started_at = st.session_state.call_started_at
+        elapsed = "--:--"
+        if started_at:
+            elapsed_seconds = int((datetime.now() - started_at).total_seconds())
+            elapsed = f"{elapsed_seconds // 60:02d}:{elapsed_seconds % 60:02d}"
+
+        status_col, agent_col, timer_col = st.columns(3)
+        with status_col:
+            st.markdown(f"**Status**  \n<span style='color:{status_color};font-weight:700'>{call_status}</span>", unsafe_allow_html=True)
+        with agent_col:
+            st.markdown("**Agent**  \nTuringEdge AI")
+        with timer_col:
+            st.markdown(f"**Call time**  \n{elapsed}")
+
+        st.caption("The AI opens the call, handles each customer turn, and closes when the caller says goodbye.")
 
         start_call = st.button(
             "▶️ Start Automated Conversation",
@@ -205,6 +304,7 @@ with tab2:
             st.session_state.call_active = True
             st.session_state.call_turn = 0
             st.session_state.call_history = []
+            st.session_state.call_started_at = datetime.now()
             with st.spinner("🎤 Generating intro call..."):
                 audio_response = voice_agent.speak_product_call_intro([
                     "AI Recruiter",
@@ -213,7 +313,7 @@ with tab2:
                     "Collections OS",
                 ])
             if audio_response:
-                st.success("🎙️ **TuringEdge AI is calling you now...**")
+                st.success("Connected · TuringEdge AI is opening the call")
                 play_audio_auto(audio_response)
                 st.audio(audio_response, format="audio/wav")
                 st.session_state.call_history.append({
@@ -230,51 +330,87 @@ with tab2:
                 st.warning("Could not generate the TuringEdge AI caller intro.")
 
         if st.session_state.call_active:
-            st.write("Your turn. Record your message, then the AI will reply and wait for the next turn:")
-            audio_input = st.audio_input(
-                f"Record turn {st.session_state.call_turn + 1}",
-                key=f"call_audio_{st.session_state.call_turn}",
-                label_visibility="collapsed",
-            )
+            st.markdown("#### Live Call")
+            if CONTINUOUS_AUDIO_AVAILABLE:
+                webrtc_ctx = None
+                webrtc_error = None
+                
+                try:
 
-            if audio_input is not None:
-                audio_bytes = audio_input.getbuffer().tobytes()
-                transcribed_text = voice_agent.speech_to_text(audio_bytes)
+                    webrtc_ctx = webrtc_streamer(
+                        key="turingedge_call",
+                        mode=WebRtcMode.SENDONLY,
+                        audio_processor_factory=ContinuousAudioProcessor,
+                        media_stream_constraints={"audio": True, "video": False},
+                        async_processing=True,
+                        rtc_configuration=RTC_CONFIGURATION,
+                    )
+                except Exception as e:
+                    webrtc_error = str(e)
+                    st.error(f"⚠️ WebRTC connection failed: {webrtc_error}")
+                    st.info("Troubleshooting: Check your microphone permissions and ensure port 443 is not blocked. Try refreshing the page.")
+                    st.session_state.call_active = False
+                    webrtc_ctx = None
 
-                if transcribed_text:
-                    st.session_state.call_turn += 1
-                    reply, audio_response = speak_call_turn(voice_agent, transcribed_text)
-                    st.session_state.call_history.extend([
-                        {"speaker": "You", "text": transcribed_text},
-                        {"speaker": "AI", "text": reply},
-                    ])
+                if webrtc_ctx is not None:
+                    # Initialize recording state if first time
+                    if "recording_initialized" not in st.session_state:
+                        st.session_state.recording_initialized = False
 
-                    st.session_state.history.insert(0, {
-                        "query": transcribed_text,
-                        "answer": reply,
-                        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        "mode": "voice",
-                    })
-                    save_memory(st.session_state.history)
+                    # Enable recording on first load
+                    if not st.session_state.recording_initialized and webrtc_ctx.audio_processor:
+                        webrtc_ctx.audio_processor.enable_recording()
+                        st.session_state.recording_initialized = True
 
-                    st.success(f"**You:** {transcribed_text}")
-                    st.markdown(f"**AI:** {reply}")
-                    if audio_response:
-                        play_audio_auto(audio_response)
-                        st.audio(audio_response, format="audio/wav")
-                    else:
-                        st.warning("Sarvam could not generate a voice response.")
+                    # Display recording status
+                    status_placeholder = st.empty()
+                    
+                    @st.fragment(run_every=0.3)
+                    def consume_call_audio():
+                        if not st.session_state.call_active or not webrtc_ctx.audio_processor:
+                            return
+                        
+                        # Show recording status
+                        recording_active = webrtc_ctx.audio_processor.is_recording_enabled()
+                        status_text = "🔴 **RECORDING** - Listening for your voice..." if recording_active else "⏸️ AI is speaking..."
+                        status_placeholder.markdown(status_text)
+                        
+                        utterance = webrtc_ctx.audio_processor.get_utterance()
+                        if utterance:
+                            process_call_utterance(voice_agent, utterance, webrtc_ctx)
+                            st.rerun()
 
-                    if is_call_end_phrase(transcribed_text):
+                    consume_call_audio()
+                    
+                    st.info("Connected · Microphone is listening automatically. Speak after the agent finishes.")
+                elif webrtc_error:
+                    if st.button("🔄 Retry Connection"):
+                        # Clear session state to reset connection
                         st.session_state.call_active = False
-                        st.success("Conversation ended. Thank you for speaking with TuringEdge.")
-                    else:
-                        st.info("Your turn is next. Record another message to continue.")
-                else:
-                    st.error("Could not transcribe audio. Please record your message again.")
+                        st.session_state.recording_initialized = False
+                        st.rerun()
+                    
+                    st.markdown("""
+                    **WebRTC Connection Troubleshooting:**
+                    
+                    The WebRTC connection timed out during initialization. This can happen due to:
+                    - Slow network or high latency
+                    - Browser WebRTC stack initialization
+                    - System resource constraints
+                    
+                    **Solutions to try:**
+                    1. **Refresh the page** - Click the refresh button in your browser
+                    2. **Disable browser extensions** - Some extensions block WebRTC
+                    3. **Check microphone permissions** - Ensure browser has microphone access
+                    4. **Use a different browser** - Try Chrome, Edge, or Firefox
+                    5. **Close other applications** - Free up system memory
+                    6. **Check your internet connection** - Run a speed test
+                    """)
+            else:
+                st.warning("Continuous microphone mode requires the Python 3.13 live environment. Use .venv-live to run this app.")
 
             if st.session_state.call_history:
-                with st.expander("Conversation transcript", expanded=True):
+                with st.expander("Call transcript", expanded=True):
                     for message in st.session_state.call_history:
                         st.markdown(f"**{message['speaker']}:** {message['text']}")
 
